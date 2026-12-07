@@ -12,6 +12,17 @@ logger = logging.getLogger("uvicorn.error")
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 
 ROSTER_TTL = 6 * 60 * 60
+ESPN_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.espn.com/",
+    "Origin": "https://www.espn.com",
+}
 TEAMS_TTL = 24 * 60 * 60
 
 # сокращения BallDontLie -> ESPN (запасной вариант, если не нашлось по названию)
@@ -28,6 +39,7 @@ _cache: dict[str, tuple[float, dict]] = {}
 _locks: dict[str, asyncio.Lock] = {}
 
 
+
 async def _espn_get(path: str, ttl: int) -> dict:
     cached = _cache.get(path)
     if cached and time.time() - cached[0] < ttl:
@@ -41,18 +53,41 @@ async def _espn_get(path: str, ttl: int) -> dict:
             return cached[1]
 
         try:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
-                response = await client.get(
-                    f"{ESPN_BASE}{path}",
-                    headers={"User-Agent": "Mozilla/5.0 (NBA Schedule student project)"},
-                    timeout=20,
-                )
+            async with httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=20,
+                headers=ESPN_HEADERS,
+            ) as client:
+                response = await client.get(f"{ESPN_BASE}{path}")
+
+                if response.status_code >= 400:
+                    logger.warning(
+                        "ESPN %s: HTTP %s; ответ: %s",
+                        path,
+                        response.status_code,
+                        response.text[:500],
+                    )
+
                 response.raise_for_status()
                 data = response.json()
+
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("ESPN %s: ошибка %s", path, type(exc).__name__)
+            status = (
+                exc.response.status_code
+                if isinstance(exc, httpx.HTTPStatusError)
+                else None
+            )
+
+            logger.warning(
+                "ESPN %s: ошибка %s, статус %s",
+                path,
+                type(exc).__name__,
+                status,
+            )
+
             if cached:
                 return cached[1]
+
             raise
 
         _cache[path] = (time.time(), data)
