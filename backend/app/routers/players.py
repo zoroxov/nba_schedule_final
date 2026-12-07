@@ -9,6 +9,20 @@ logger = logging.getLogger("uvicorn.error")
 
 router = APIRouter(prefix="/api/players", tags=["Players"])
 
+import json
+import os
+from pathlib import Path
+
+SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "rosters.json"
+
+
+def _snapshot(team_id: int):
+    try:
+        data = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    item = data.get(str(team_id))
+    return {**item, "source": "ESPN (сохранённый снимок)"} if item else None
 
 @router.get("")
 async def players(
@@ -34,13 +48,20 @@ async def players(
 
 @router.get("/roster/{team_id}")
 async def roster(team_id: int = Path(ge=1)):
-    """Текущий состав команды (по данным ESPN)."""
+    """Текущий состав команды (ESPN или сохранённый снимок)."""
+    if os.getenv("ROSTER_SOURCE", "live") == "snapshot":
+        snap = _snapshot(team_id)
+        if snap:
+            return snap
     try:
         return await get_roster(team_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="Команда не найдена")
     except Exception as exc:
         logger.exception("Ошибка при получении состава")
+        snap = _snapshot(team_id)
+        if snap:
+            return snap
         raise HTTPException(
             status_code=502,
             detail="Не удалось получить состав команды",
